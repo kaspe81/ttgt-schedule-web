@@ -32,11 +32,14 @@ for(const slot of expected){
 const {formatVersion,baseVersion,...fields}=fixture;
 fixture.baseVersion='sha256:'+await sha(new TextEncoder().encode(canonical(fields)+'\n'));
 await writeFile(join(work,'data/base.json'),canonical(fixture)+'\n');
-const server=spawn('python3',['-m','http.server',String(port),'--bind','127.0.0.1','--directory',work],{stdio:'ignore'});
+const launchServer=()=>spawn('python3',['-m','http.server',String(port),'--bind','127.0.0.1','--directory',work],{stdio:'ignore'});
+let server=launchServer();
+async function waitServer(){for(let i=0;i<50;i++){try{if((await fetch(url)).ok)return}catch{}await new Promise(r=>setTimeout(r,100))}throw Error('Local test server not ready')}
+async function stopServer(){if(server.exitCode!==null)return;const done=new Promise(resolve=>server.once('exit',resolve));server.kill();await done}
 const prefs={mode:'group',selected:candidate.g.id,appearance:'dark',theme:'aurora',favorites:[],gestures:true,animations:false};
 const cases=[[320,568],[375,667],[390,844],[430,932],[412,720],[844,390]];
 try{
- for(let i=0;i<50;i++){try{if((await fetch(url)).ok)break}catch{}await new Promise(r=>setTimeout(r,100))}
+ await waitServer();
  for(const [browserType,label] of [[chromium,'Chromium'],[webkit,'WebKit']]){
   const browser=await browserType.launch({headless:true});
   try{
@@ -69,12 +72,27 @@ try{
      if(width===390){
       await page.evaluate(async()=>{await navigator.serviceWorker.ready});
       await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
-      await context.setOffline(true);await page.reload();
-      await page.locator('#schedule .slot-summary').first().waitFor();
-      console.log(label,'offline reload passed');
+      if(label==='Chromium'){
+       await context.setOffline(true);await page.reload();
+       await page.locator('#schedule .slot-summary').first().waitFor();
+       console.log(label,'offline reload passed');
+      }else{
+       // WebKit's Playwright offline emulation fails navigation with an
+       // internal error; test an actual unavailable origin instead.
+       await stopServer();
+       try{
+        await assert.rejects(fetch(url));
+        const reopened=await context.newPage();
+        await reopened.clock.install({time:new Date('2026-12-08T09:00:00+03:00')});
+        await reopened.goto(url,{waitUntil:'domcontentloaded'});
+        await reopened.locator('#schedule .slot-summary').first().waitFor();
+        assert.equal(await reopened.locator('#schedule .slot-summary').count(),6);
+        console.log(label,'cached launch with origin offline passed');
+       }finally{server=launchServer();await waitServer()}
+      }
      }
     }finally{await context.close()}
    }
   }finally{await browser.close()}
  }
-}finally{server.kill();await rm(work,{recursive:true,force:true})}
+}finally{await stopServer();await rm(work,{recursive:true,force:true})}
