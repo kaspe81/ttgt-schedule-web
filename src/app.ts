@@ -28,6 +28,24 @@ let result=empty(),extras:Extra[]=[];
 let token=0,pickerMode:Mode=pref.mode,loading=false,lastSync=0,lastSyncDate='';
 const pending=new Map<string,Promise<Result>>();
 const system=matchMedia('(prefers-color-scheme: dark)');
+const standaloneMedia=matchMedia('(display-mode: standalone)');
+type InstallPrompt=Event & {prompt:()=>Promise<void>;userChoice:Promise<{outcome:string}>};
+let deferredInstall:InstallPrompt|null=null;
+function standalone(){return standaloneMedia.matches||(navigator as Navigator & {standalone?:boolean}).standalone===true}
+function updateInstall(){
+ const installed=standalone();
+ document.documentElement.dataset.installed=String(installed);
+ btn('install').hidden=installed;btn('install-settings').hidden=installed;
+}
+async function requestInstall(){
+ if(standalone())return;
+ if(deferredInstall){
+  const prompt=deferredInstall;deferredInstall=null;
+  try{await prompt.prompt();await prompt.userChoice;updateInstall();return}catch{}
+ }
+ if(dlg('preferences').open)dlg('preferences').close();
+ if(!dlg('install-dialog').open)dlg('install-dialog').showModal();
+}
 const dates=new Intl.DateTimeFormat('ru-RU',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'UTC'});
 const shortDate=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',timeZone:'UTC'});
 const clock=new Intl.DateTimeFormat('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:TZ});
@@ -56,7 +74,7 @@ function selected(){return catalog(pref.mode).find(x=>x.id===pref.selected)}
 function header(){
  $('mode-label').textContent=pref.mode==='group'?'Учебная группа':'Преподаватель';
  btn('choose').replaceChildren(document.createTextNode(selected()?.name??'Выбрать расписание'),node('span','',' ⌄'));
- btn('choose').disabled=!base;btn('star').disabled=!selected();
+ btn('choose').title=selected()?.name??'Выбрать расписание';btn('choose').disabled=!base;btn('star').disabled=!selected();
  const fav=pref.favorites.includes(favKey(pref.mode,pref.selected));
  btn('star').textContent=fav?'★':'☆';btn('star').setAttribute('aria-pressed',String(fav));
  btn('star').setAttribute('aria-label',fav?'Убрать из избранного':'Добавить в избранное');
@@ -98,8 +116,29 @@ function card(l:Lesson,c:Cell,style:string){
  if(rooms.length)e.append(node('div','meta','Каб. '+rooms.join(', ')));
  return e;
 }
+function slotDetails(slot:string,current:Cell[],times:Record<string,[number,number]>,known:boolean){
+ $('lesson-title').textContent=(slot==='classHour'?'Классный час':slot.slice(5)+' пара')+(times[slot]?' · '+time(times[slot][0]):'');
+ const list=$('lesson-details');list.replaceChildren();
+ for(const c of current){
+  if(c.cancelled){
+   const removed=node('article','lesson cancelled');
+   removed.append(node('div','tag','Отмена занятия'));
+   if(pref.mode==='teacher')removed.append(node('div','meta',name(c.groupId,'groups')));
+   removed.append(node('div','subject','Пара снята'));
+   for(const l of c.original)if(l.subjectId)removed.append(node('div','meta',name(l.subjectId,'subjects')+(l.subgroup?' · '+l.subgroup:'')));
+   list.append(removed);
+  }
+  for(const l of c.lessons){
+   const preserved=c.original.some(o=>o.id===l.id);
+   list.append(card(l,c,c.changed&&!preserved?(c.original.length?'changed':'added'):''));
+  }
+  if(c.changed&&!c.cancelled&&c.original.length>c.lessons.length)list.append(node('div','meta','Изменён состав занятий / подгрупп'));
+ }
+ if(!list.children.length)list.append(node('div','lesson empty',known?'Пары нет':'Нет подтверждённых данных'));
+ dlg('lesson-dialog').showModal();
+}
 function schedule(){
- const area=$('schedule');area.replaceChildren();
+ const area=$('schedule');area.replaceChildren();area.style.gridTemplateRows='';
  if(!base){area.append(node('div','notice','Не удалось загрузить проверенную базу. Подключитесь к интернету и обновите страницу.'));return}
  const term=termFor(base,date);
  if(!term){area.append(node('div','notice','Расписание на эту дату пока не подтверждено.'));return}
@@ -109,34 +148,39 @@ function schedule(){
  const slots=new Set<string>(['pair:1','pair:2','pair:3','pair:4']);
  for(const c of cells)if(c.lessons.length||c.cancelled)slots.add(c.slot);
  const keys=[...slots].sort((a,b)=>(times[a]?.[0]??10000)-(times[b]?.[0]??10000)||a.localeCompare(b));
+ area.style.gridTemplateRows=keys.map(k=>k==='classHour'?'minmax(0,0.65fr)':'minmax(0,1fr)').join(' ');
  for(const slot of keys){
   const row=node('section','slot'+(slot==='classHour'?' class-hour':''));
+  row.dataset.slot=slot;
   if(times[slot]){row.dataset.start=String(times[slot][0]);row.dataset.end=String(times[slot][1])}
   const left=node('div','slot-time'+(slot==='classHour'?' class-time':''));
   left.append(node('strong','',slot==='classHour'?'КЧ':slot.slice(5)));
   if(times[slot])left.append(document.createTextNode(time(times[slot][0])));
   row.append(left);
-  const list=node('div','lessons'),current=cells.filter(c=>c.slot===slot);
-  for(const c of current){
-   if(c.cancelled){
-    const removed=node('article','lesson cancelled');
-    removed.append(node('div','tag','Отмена занятия'));
-    if(pref.mode==='teacher')removed.append(node('div','meta',name(c.groupId,'groups')));
-    removed.append(node('div','subject','Пара снята'));
-    for(const l of c.original)if(l.subjectId)removed.append(node('div','meta',name(l.subjectId,'subjects')+(l.subgroup?' · '+l.subgroup:'')));
-    list.append(removed);
-   }
-   for(const l of c.lessons){
-    const preserved=c.original.some(o=>o.id===l.id);
-    list.append(card(l,c,c.changed&&!preserved?(c.original.length?'changed':'added'):''));
-   }
-   if(c.changed&&!c.cancelled&&c.original.length>c.lessons.length)list.append(node('div','meta','Изменён состав занятий / подгрупп'));
-  }
-  if(!list.children.length){
-   const known=pref.mode==='teacher'||current.some(c=>c.known);
-   list.append(node('div','lesson empty',known?'Пары нет':'Нет подтверждённых данных'));
-  }
-  row.append(list);area.append(row);
+  const current=cells.filter(c=>c.slot===slot),known=pref.mode==='teacher'||current.some(c=>c.known);
+  const lessons=current.flatMap(c=>c.lessons.map(l=>({l,c})));
+  const cancelled=current.some(c=>c.cancelled);
+  const partial=current.some(c=>c.changed&&!c.cancelled&&c.original.length>c.lessons.length);
+  const changed=partial||cancelled||lessons.some(({l,c})=>c.changed&&!c.original.some(o=>o.id===l.id));
+  const added=changed&&!cancelled&&!partial&&lessons.length>0&&lessons.every(({c})=>c.original.length===0);
+  const label=lessons.length?[...new Set(lessons.map(({l})=>l.subjectId?name(l.subjectId,'subjects'):slot==='classHour'?'Классный час':'Предмет не указан'))].join(' / '):cancelled?'Пара снята':known?'Пары нет':'Нет подтверждённых данных';
+  const details=[...new Set(lessons.flatMap(({l,c})=>[
+    ...(pref.mode==='teacher'?[name(c.groupId,'groups')]:l.teacherIds.map(x=>name(x,'teachers'))),
+    ...(l.subgroup?[l.subgroup]:[]),
+    ...[...l.roomIds.map(x=>name(x,'rooms')),...(l.unresolvedRoomLabels??[])].map(r=>'каб. '+r)
+  ]))].join(' · ');
+  const style=!lessons.length?(cancelled?'cancelled':'empty'):added?'added':changed?'changed':'';
+  const summary=makeButton('slot-summary '+style,'',()=>slotDetails(slot,current,times,known));
+  const top=node('div','summary-top');top.append(node('div','summary-title',label));
+  if(changed)top.append(node('span','summary-mark change',cancelled&&!lessons.length?'Снята':added?'Новая':'Замена'));
+  else if(lessons.length>1)top.append(node('span','summary-mark',String(lessons.length)+' зан.'));
+  else if(lessons.length)top.append(node('span','summary-mark','›'));
+  summary.append(top);
+  if(details)summary.append(node('div','summary-meta',details));
+  else if(partial)summary.append(node('div','summary-meta','Изменён состав подгрупп'));
+  if(!lessons.length)summary.classList.add('no-current-lesson');
+  summary.setAttribute('aria-label',(slot==='classHour'?'Классный час':slot.slice(5)+' пара')+': '+label+(details?' · '+details:'')+(changed?' · есть замены':'')+'. Открыть подробности');
+  row.append(summary);area.append(row);
  }
  tick();
 }
@@ -147,7 +191,7 @@ function tick(){
  for(const row of $('schedule').querySelectorAll<HTMLElement>('.slot')){
   const start=Number(row.dataset.start),end=Number(row.dataset.end);
   const active=date===today&&Number.isFinite(start)&&Number.isFinite(end)&&minutes>=start&&minutes<end;
-  for(const c of row.querySelectorAll<HTMLElement>('.lesson:not(.empty):not(.cancelled)')){
+  for(const c of row.querySelectorAll<HTMLElement>('.slot-summary:not(.no-current-lesson)')){
    c.classList.toggle('active',active);let bar=c.querySelector<HTMLElement>('.progress');
    if(!active){bar?.remove();continue}
    if(!bar){bar=node('div','progress');bar.append(node('span'));c.append(bar)}
@@ -214,7 +258,10 @@ function bind(){
  $<HTMLInputElement>('gesture').onchange=e=>{pref.gestures=(e.target as HTMLInputElement).checked;save()};
  $<HTMLInputElement>('animation').onchange=e=>{pref.animations=(e.target as HTMLInputElement).checked;save();theme()};
  btn('reset').onclick=()=>{pref.appearance=defaults.appearance;pref.theme=defaults.theme;pref.gestures=true;pref.animations=true;save();theme();settings()};
- btn('install').onclick=()=>dlg('install-dialog').showModal();
+ btn('install').onclick=()=>void requestInstall();btn('install-settings').onclick=()=>void requestInstall();
+ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredInstall=e as InstallPrompt;updateInstall()});
+ window.addEventListener('appinstalled',()=>{deferredInstall=null;updateInstall()});
+ standaloneMedia.addEventListener('change',updateInstall);updateInstall();
  for(const close of document.querySelectorAll<HTMLButtonElement>('.close'))close.onclick=()=>close.closest('dialog')?.close();
  let touch:{x:number;y:number}|null=null;
  $('schedule').addEventListener('touchstart',e=>{touch=e.touches.length===1?{x:e.touches[0].clientX,y:e.touches[0].clientY}:null},{passive:true});
@@ -230,7 +277,7 @@ async function installWorker(){
   const reg=await navigator.serviceWorker.register('./sw.js');
   function offer(){
    if(!reg.waiting||!navigator.serviceWorker.controller||document.getElementById('update-web'))return;
-   const e=makeButton('secondary','Доступно обновление · перезапустить',()=>reg.waiting?.postMessage({type:'ACTIVATE'}));e.id='update-web';$('app').insertBefore(e,$('schedule'));
+   const e=makeButton('secondary','Обновить приложение',()=>reg.waiting?.postMessage({type:'ACTIVATE'}));e.id='update-web';$('status').after(e);
   }
   reg.addEventListener('updatefound',()=>reg.installing?.addEventListener('statechange',offer));offer();
   let controlled=!!navigator.serviceWorker.controller;
