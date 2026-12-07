@@ -24,6 +24,8 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund
       - run: npm run build
       - run: npm test
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npm run test:layout
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
