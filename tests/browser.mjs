@@ -1,14 +1,38 @@
 import {chromium,webkit} from 'playwright';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {readFile} from 'node:fs/promises';
+import {readFile,mkdtemp,cp,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {canonical,sha} from '../dist/model.js';
 const port=8321,url='http://127.0.0.1:'+port+'/';
 const base=JSON.parse(await readFile('dist/data/base.json','utf8'));
-const server=spawn('python3',['-m','http.server',String(port),'--bind','127.0.0.1','--directory','dist'],{stdio:'ignore'});
+
 const term=base.semesters.find(t=>t.from<='2026-12-08'&&t.through>='2026-12-08');
 const groups=base.groups.map(g=>({g,slots:base.baseSlots.filter(s=>s.groupId===g.id&&s.semesterId===term.id&&s.week===1&&s.weekday===2&&s.lessons.length)}));
 const candidate=groups.sort((a,b)=>b.slots.length-a.slots.length)[0];
-assert.ok(candidate.slots.some(s=>s.slot==='pair:5'),'Expected a five-pair Tuesday in actual base');
+assert.ok(candidate.slots.length>0);
+const work=await mkdtemp(join(tmpdir(),'ttgt-web-browser-'));
+await cp('dist',work,{recursive:true});
+const fixture=structuredClone(base);
+const bell=fixture.bellProfiles.find(b=>b.id===term.bellProfileId);
+const times=bell.byWeekday['2']??{...bell.usual};
+bell.byWeekday['2']=times;
+const expected=['pair:1','pair:2','pair:3','classHour','pair:4','pair:5'];
+const defaultTimes={'pair:1':[480,570],'pair:2':[580,670],'pair:3':[710,800],classHour:[810,855],'pair:4':[865,955],'pair:5':[965,1055]};
+for(const slot of expected){
+ times[slot]??=defaultTimes[slot];
+ let cell=fixture.baseSlots.find(s=>s.groupId===candidate.g.id&&s.semesterId===term.id&&s.week===1&&s.weekday===2&&s.slot===slot);
+ if(!cell){cell={id:'browser-fixture:'+slot,groupId:candidate.g.id,semesterId:term.id,week:1,weekday:2,slot,lessons:[]};fixture.baseSlots.push(cell)}
+ if(!cell.lessons.length){
+  const source=candidate.slots.find(s=>s.lessons.length).lessons[0];
+  cell.lessons=[{...source,id:'browser-fixture:lesson:'+slot,...(slot==='classHour'?{subjectId:null,teacherIds:[],roomIds:[],subgroup:null}:{})}];
+ }
+}
+const {formatVersion,baseVersion,...fields}=fixture;
+fixture.baseVersion='sha256:'+await sha(new TextEncoder().encode(canonical(fields)+'\n'));
+await writeFile(join(work,'data/base.json'),canonical(fixture)+'\n');
+const server=spawn('python3',['-m','http.server',String(port),'--bind','127.0.0.1','--directory',work],{stdio:'ignore'});
 const prefs={mode:'group',selected:candidate.g.id,appearance:'dark',theme:'aurora',favorites:[],gestures:true,animations:false};
 const cases=[[320,568],[375,667],[390,844],[430,932],[412,720],[844,390]];
 try{
@@ -19,7 +43,7 @@ try{
    for(const [width,height] of cases){
     const context=await browser.newContext({viewport:{width,height},isMobile:true,hasTouch:true,deviceScaleFactor:1});
     try{
-     await context.addInitScript(p=>localStorage.setItem('ttgt:web:preferences:v1',JSON.stringify(p)),prefs);
+     await context.addInitScript(p=>{localStorage.setItem('ttgt:web:preferences:v1',JSON.stringify(p));window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();e.stopImmediatePropagation()})},prefs);
      await context.route('https://kaspe81.github.io/**',route=>route.abort());
      const page=await context.newPage();
      await page.clock.install({time:new Date('2026-12-08T09:00:00+03:00')});
@@ -33,7 +57,7 @@ try{
       });
       return {view,root:{scroll:root.scrollHeight,height:root.clientHeight,width:root.scrollWidth},area:{top:area.top,bottom:area.bottom},slots};
      });
-     assert.ok(dimensions.slots.length>=5,label+' expected five slots');
+     assert.equal(dimensions.slots.length,6,label+' expected five pairs and class hour');
      assert.ok(dimensions.root.scroll<=dimensions.view.h+1,JSON.stringify(dimensions));
      assert.ok(dimensions.root.width<=dimensions.view.w+1,JSON.stringify(dimensions));
      for(const r of dimensions.slots){assert.ok(r.h>=18&&r.w>0&&r.top>=0&&r.bottom<=dimensions.view.h+1&&r.left>=0&&r.right<=dimensions.view.w+1,JSON.stringify(dimensions))}
@@ -53,4 +77,4 @@ try{
    }
   }finally{await browser.close()}
  }
-}finally{server.kill()}
+}finally{server.kill();await rm(work,{recursive:true,force:true})}
