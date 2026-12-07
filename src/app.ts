@@ -116,29 +116,65 @@ function schedule(){
   left.append(node('strong','',slot==='classHour'?'КЧ':slot.slice(5)));
   if(times[slot])left.append(document.createTextNode(time(times[slot][0])));
   row.append(left);
-  const list=node('div','lessons'),current=cells.filter(c=>c.slot===slot);
-  for(const c of current){
-   if(c.cancelled){
-    const removed=node('article','lesson cancelled');
-    removed.append(node('div','tag','Отмена занятия'));
-    if(pref.mode==='teacher')removed.append(node('div','meta',name(c.groupId,'groups')));
-    removed.append(node('div','subject','Пара снята'));
-    for(const l of c.original)if(l.subjectId)removed.append(node('div','meta',name(l.subjectId,'subjects')+(l.subgroup?' · '+l.subgroup:'')));
-    list.append(removed);
-   }
-   for(const l of c.lessons){
-    const preserved=c.original.some(o=>o.id===l.id);
-    list.append(card(l,c,c.changed&&!preserved?(c.original.length?'changed':'added'):''));
-   }
-   if(c.changed&&!c.cancelled&&c.original.length>c.lessons.length)list.append(node('div','meta','Изменён состав занятий / подгрупп'));
-  }
-  if(!list.children.length){
-   const known=pref.mode==='teacher'||current.some(c=>c.known);
-   list.append(node('div','lesson empty',known?'Пары нет':'Нет подтверждённых данных'));
-  }
-  row.append(list);area.append(row);
+  const current=cells.filter(c=>c.slot===slot);
+  const known=pref.mode==='teacher'||current.some(c=>c.known);
+  const active=current.flatMap(c=>c.lessons.map(l=>({l,c})));
+  const cancelled=current.filter(c=>c.cancelled);
+  const changed=current.some(c=>c.changed);
+  const added=changed&&current.every(c=>!c.original.length)&&active.length>0;
+  const partial=current.some(c=>c.changed&&!c.cancelled&&c.original.length>c.lessons.length);
+  const style=!active.length&&cancelled.length?'cancelled':added?'added':changed?'changed':!active.length?'empty':'';
+  const preview=makeButton('slot-preview '+style,'',()=>showDetails(slot,current,known));
+  preview.setAttribute('aria-label',(slot==='classHour'?'Классный час':slot.slice(5)+' пара')+' — подробнее');
+  if(changed)preview.append(node('div','preview-label',!active.length&&cancelled.length?'Отмена занятия':partial?'Изменены подгруппы':added?'Добавлена пара':'Изменена пара'));
+  if(active.length){
+   const titles=[...new Set(active.map(({l})=>l.subjectId?name(l.subjectId,'subjects'):slot==='classHour'?'Классный час':'Предмет не указан'))];
+   preview.append(node('div','preview-title',titles[0]+(titles.length>1?' +'+(titles.length-1):'')));
+   const details=[...new Set(active.flatMap(({l,c})=>pref.mode==='teacher'?[name(c.groupId,'groups')]:l.teacherIds.map(id=>name(id,'teachers'))))];
+   const rooms=[...new Set(active.flatMap(({l})=>[...l.roomIds.map(id=>name(id,'rooms')),...(l.unresolvedRoomLabels??[])]))];
+   const info=[details.join(' · '),rooms.length?'Каб. '+rooms.join(', '):'',active.length>1?active.length+' занятия':''].filter(Boolean).join(' · ');
+   if(info)preview.append(node('div','preview-meta',info));
+  }else if(cancelled.length){
+   preview.append(node('div','preview-title','Пара снята'));
+   const titles=[...new Set(cancelled.flatMap(c=>c.original.map(l=>l.subjectId?name(l.subjectId,'subjects'):'Предмет не указан')))];
+   if(titles.length)preview.append(node('div','preview-meta',titles.join(' · ')));
+  }else preview.append(node('div','preview-title',known?'Пары нет':'Нет подтверждённых данных'));
+  row.append(preview);area.append(row);
  }
  tick();
+}
+function showDetails(slot:string,current:Cell[],known:boolean){
+ $('detail-title').textContent=slot==='classHour'?'Классный час':slot.slice(5)+' пара';
+ const content=$('detail-content');content.replaceChildren();
+ const term=base?termFor(base,date):undefined;
+ if(base&&term){
+  const times=bellsFor(base,term,date)[slot];
+  if(times)content.append(node('div','meta',time(times[0])+' — '+time(times[1])));
+ }
+ for(const c of current){
+  if(c.cancelled){
+   const removed=node('article','lesson cancelled');
+   removed.append(node('div','tag','Отмена занятия'));
+   if(pref.mode==='teacher')removed.append(node('div','meta',name(c.groupId,'groups')));
+   removed.append(node('div','subject','Пара снята'));
+   for(const l of c.original)if(l.subjectId)removed.append(node('div','meta',name(l.subjectId,'subjects')+(l.subgroup?' · '+l.subgroup:'')));
+   content.append(removed);
+  }
+  for(const l of c.lessons){
+   const preserved=c.original.some(o=>o.id===l.id);
+   content.append(card(l,c,c.changed&&!preserved?(c.original.length?'changed':'added'):''));
+  }
+  if(c.changed&&!c.cancelled&&c.original.length>c.lessons.length){
+   content.append(node('div','meta','Изменён состав занятий / подгрупп'));
+   const previous=node('div','meta','До замены:');
+   for(const l of c.original)previous.append(node('div','',[
+    l.subjectId?name(l.subjectId,'subjects'):'Предмет не указан',l.subgroup??'',...l.teacherIds.map(id=>name(id,'teachers'))
+   ].filter(Boolean).join(' · ')));
+   content.append(previous);
+  }
+ }
+ if(!current.some(c=>c.lessons.length||c.cancelled))content.append(node('div','notice',known?'Пары нет':'Нет подтверждённых данных'));
+ dlg('lesson-details').showModal();
 }
 function render(){header();status();schedule();$('app').setAttribute('aria-busy','false')}
 function tick(){
@@ -147,7 +183,7 @@ function tick(){
  for(const row of $('schedule').querySelectorAll<HTMLElement>('.slot')){
   const start=Number(row.dataset.start),end=Number(row.dataset.end);
   const active=date===today&&Number.isFinite(start)&&Number.isFinite(end)&&minutes>=start&&minutes<end;
-  for(const c of row.querySelectorAll<HTMLElement>('.lesson:not(.empty):not(.cancelled)')){
+  for(const c of row.querySelectorAll<HTMLElement>('.slot-preview:not(.empty):not(.cancelled)')){
    c.classList.toggle('active',active);let bar=c.querySelector<HTMLElement>('.progress');
    if(!active){bar?.remove();continue}
    if(!bar){bar=node('div','progress');bar.append(node('span'));c.append(bar)}
@@ -202,6 +238,30 @@ function settings(){
   const swatch=node('span','swatch');swatch.style.backgroundColor=color;e.append(swatch,document.createTextNode(title));e.setAttribute('aria-pressed',String(pref.theme===id));$('themes').append(e);
  }
 }
+type NativeInstallPrompt=Event & {prompt:()=>Promise<void>;userChoice:Promise<{outcome:string}>};
+let installPrompt:NativeInstallPrompt|null=null;
+const displayMode=matchMedia('(display-mode: standalone)');
+function isStandalone(){return displayMode.matches||(navigator as Navigator & {standalone?:boolean}).standalone===true}
+function updateInstall(){
+ const standalone=isStandalone();
+ document.documentElement.dataset.standalone=String(standalone);
+ btn('install').hidden=standalone;btn('install-settings').hidden=standalone;
+}
+async function requestInstall(){
+ if(installPrompt){
+  const prompt=installPrompt;installPrompt=null;
+  try{await prompt.prompt();await prompt.userChoice;updateInstall();return}catch{}
+ }
+ if(dlg('preferences').open)dlg('preferences').close();
+ if(!dlg('install-dialog').open)dlg('install-dialog').showModal();
+}
+function setupInstall(){
+ btn('install').onclick=()=>void requestInstall();btn('install-settings').onclick=()=>void requestInstall();
+ window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event as NativeInstallPrompt;updateInstall()});
+ window.addEventListener('appinstalled',()=>{installPrompt=null;updateInstall()});
+ displayMode.addEventListener('change',updateInstall);
+ updateInstall();
+}
 function bind(){
  btn('choose').onclick=openPicker;
  btn('star').onclick=()=>{const key=favKey(pref.mode,pref.selected);if(!selected())return;pref.favorites=pref.favorites.includes(key)?pref.favorites.filter(k=>k!==key):[...pref.favorites,key];save();header()};
@@ -214,7 +274,7 @@ function bind(){
  $<HTMLInputElement>('gesture').onchange=e=>{pref.gestures=(e.target as HTMLInputElement).checked;save()};
  $<HTMLInputElement>('animation').onchange=e=>{pref.animations=(e.target as HTMLInputElement).checked;save();theme()};
  btn('reset').onclick=()=>{pref.appearance=defaults.appearance;pref.theme=defaults.theme;pref.gestures=true;pref.animations=true;save();theme();settings()};
- btn('install').onclick=()=>dlg('install-dialog').showModal();
+ setupInstall();
  for(const close of document.querySelectorAll<HTMLButtonElement>('.close'))close.onclick=()=>close.closest('dialog')?.close();
  let touch:{x:number;y:number}|null=null;
  $('schedule').addEventListener('touchstart',e=>{touch=e.touches.length===1?{x:e.touches[0].clientX,y:e.touches[0].clientY}:null},{passive:true});
