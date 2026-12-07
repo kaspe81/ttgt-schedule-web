@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.apk
+*.local.json
+__pycache__/
