@@ -45,7 +45,7 @@ function index<T extends {id:string}>(items:T[]):Map<string,T>{
   assert(Array.isArray(items),'Неверный справочник');
   const map=new Map<string,T>();for(const i of items){assert(i&&typeof i.id==='string'&&i.id&&!map.has(i.id),'Повтор или пустой ID');map.set(i.id,i)}return map;
 }
-function entities(items:Entity[]){const result=index(items);for(const item of result.values())assert(typeof item.name==='string'&&item.name.trim(),'Неверное имя');return result}
+function entities<T extends Entity>(items:T[]){const result=index(items);for(const item of result.values())assert(typeof item.name==='string'&&item.name.trim(),'Неверное имя');return result}
 function validateLessons(list:Lesson[],subjects:Map<string,Entity>,teachers:Map<string,Entity>,rooms:Map<string,Entity>){
   index(list);
   for(const l of list){
